@@ -194,7 +194,7 @@ func (j *job) execute(binary, dir string, names []string, slot int, tag string, 
 		return processResult{-1, out}, parseResults(out), nil
 	}
 	args := []string{binary, "-test.run", exactPattern(names), "-test.v", "-test.paniconexit0", fmt.Sprintf("-test.timeout=%.0fs", max(left.Seconds(), 1))}
-	if j.race {
+	if j.race && os.Getenv("LAB_NOCOVER") == "" {
 		args = append(args, "-test.coverprofile", j.profile(tag))
 	}
 	r, err := j.run(args, slot, tag, dir, attempt)
@@ -486,7 +486,7 @@ func (j *job) runShard(group, pkg string, part Partition, dir string, race bool,
 	if race {
 		args = append(args, raceFlags...)
 	}
-	if j.race {
+	if j.race && os.Getenv("LAB_NOCOVER") == "" {
 		args = append(args, coverFlags...)
 	}
 	args = append(args, pkg)

@@ -1,0 +1,120 @@
+name: CI lab (temporary measurement)
+on:
+  push:
+    branches: ['ci-lab/**']
+permissions:
+  contents: read
+env:
+  CGO_CFLAGS: -O2 -g -fno-strict-aliasing
+  CGO_CXXFLAGS: -O2 -g -fno-strict-aliasing
+jobs:
+  shard:
+    name: "${{ matrix.v }} ${{ matrix.p }} ${{ matrix.os }} r${{ matrix.r }}"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, p: 'indexer:2/2', v: base, r: 1}
+          - {os: ubuntu-24.04, p: 'indexer:2/2', v: base, r: 2}
+          - {os: ubuntu-24.04, p: 'indexer:2/2', v: nocover, r: 1, nocover: '1'}
+          - {os: ubuntu-24.04, p: 'indexer:2/2', v: nocover, r: 2, nocover: '1'}
+          - {os: ubuntu-24.04, p: 'indexer:2/2', v: ram, r: 1, ram: '1'}
+          - {os: ubuntu-24.04, p: 'indexer:2/2', v: w8, r: 1, w: '8'}
+          - {os: ubuntu-24.04, p: 'indexer:2/2', v: nocover-ram, r: 1, nocover: '1', ram: '1'}
+          - {os: windows-latest, p: 'indexer:2/2', v: base, r: 1}
+          - {os: windows-latest, p: 'indexer:2/2', v: w8, r: 1, w: '8'}
+          - {os: windows-latest, p: 'indexer:2/2', v: ctemp, r: 1, ctemp: '1'}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &setup-go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - &locate
+        id: gocache
+        shell: bash
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+          echo "go=$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
+      - &testcache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.gocache.outputs.build }}
+            ${{ steps.gocache.outputs.mod }}
+          key: go-test-${{ runner.os }}-${{ runner.arch }}-${{ steps.gocache.outputs.go }}-none
+          restore-keys: go-test-${{ runner.os }}-${{ runner.arch }}-${{ steps.gocache.outputs.go }}-
+      - name: Test
+        shell: bash
+        env:
+          TEST_PARTITION: ${{ matrix.p }}
+          LAB_NOCOVER: ${{ matrix.nocover }}
+          LAB_RAM: ${{ matrix.ram }}
+          LAB_CTEMP: ${{ matrix.ctemp }}
+          TEST_WORKERS: ${{ matrix.w }}
+          GORTEX_TEST_DEEP: '0'
+        run: |
+          [ -n "$TEST_WORKERS" ] || unset TEST_WORKERS
+          df -h; nproc
+          if [ "$RUNNER_OS" = Linux ]; then
+            free -m; vmstat -n 5 > vm.txt & 
+            if [ -n "$LAB_RAM" ]; then sudo mkdir -p /mnt/ram; sudo mount -t tmpfs -o size=9g,mode=1777 tmpfs /mnt/ram; export RUNNER_TEMP=/mnt/ram; fi
+          else
+            typeperf "\\Processor(_Total)\\% Processor Time" "\\PhysicalDisk(_Total)\\Avg. Disk Queue Length" -si 5 -f CSV -o cpu.csv > /dev/null 2>&1 &
+            powershell -Command "Get-MpComputerStatus | Select RealTimeProtectionEnabled,AntivirusEnabled" || true
+            if [ -n "$LAB_CTEMP" ]; then mkdir -p /c/t; export RUNNER_TEMP='C:\t'; fi
+          fi
+          rc=0; s=$(date +%s); go run ./scripts/ci-test || rc=$?; e=$(date +%s)
+          echo "LAB wall $((e-s))s rc=$rc variant=${{ matrix.v }}"
+          if [ "$RUNNER_OS" = Linux ]; then
+            awk 'NR>3{u+=$13;y+=$14;i+=$15;w+=$16;n++}END{printf "LAB cpu us=%.0f sy=%.0f id=%.0f wa=%.0f n=%d\n",u/n,y/n,i/n,w/n,n}' vm.txt; free -m; df -h
+          else
+            awk -F'","' 'NR>2{gsub(/"/,"",$3);u+=$2;q+=$3;n++}END{printf "LAB cpu busy=%.0f diskq=%.1f n=%d\n",u/n,q/n,n}' cpu.csv
+          fi
+          exit 0
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {fetch-depth: 0}
+      - *setup-go
+      - *locate
+      - &buildcache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.gocache.outputs.build }}
+            ${{ steps.gocache.outputs.mod }}
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.gocache.outputs.go }}-none
+          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.gocache.outputs.go }}-
+      - run: git checkout -q 96f40d0dfdebcbf55f1d92342a4e06420215e1b2
+      - name: Cold lint on a day-old main
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        env: &lim {GOMEMLIMIT: 6GiB, GOGC: '50'}
+        with: {version: v2.14.0, args: --timeout=20m, skip-cache: true}
+      - run: golangci-lint cache status; du -sh ~/.cache/golangci-lint ~/.cache/go-build; git checkout -q $GITHUB_SHA
+      - name: Warm lint on this commit
+        env: *lim
+        run: time golangci-lint run --timeout=20m; golangci-lint cache status
+      - name: Warm lint again
+        env: *lim
+        run: time golangci-lint run --timeout=20m
+  editloop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *setup-go
+      - *locate
+      - *testcache
+      - name: Edit-loop seeds on the test cache
+        shell: bash
+        env: {CGO_ENABLED: '1', GOTOOLCHAIN: local}
+        run: |
+          time make test "PKGS=-count=1 -run '^TestEditLoopCommandRetainsActualRowsAndSeededBreaches$$' ./bench/check-budgets"
+          time make test "PKGS=-count=1 -tags=gortex_edit_gate_seed -run '^(TestEditGateACKSeedRunsInsideActualAdmittedWrite|TestEditGateClosedSeedUsesRealAdmissionAndPauseCounter)$$' ./internal/mcp ./internal/graph/store_sqlite"
