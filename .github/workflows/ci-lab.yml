@@ -1,0 +1,40 @@
+name: CI lab (temporary measurement)
+on:
+  push:
+    branches: ['ci-lab/**']
+permissions:
+  contents: read
+env:
+  CGO_CFLAGS: -O2 -g -fno-strict-aliasing
+  CGO_CXXFLAGS: -O2 -g -fno-strict-aliasing
+jobs:
+  editloop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - id: gocache
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+          echo "go=$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.gocache.outputs.build }}
+            ${{ steps.gocache.outputs.mod }}
+          key: go-test-${{ runner.os }}-${{ runner.arch }}-${{ steps.gocache.outputs.go }}-none
+          restore-keys: go-test-${{ runner.os }}-${{ runner.arch }}-${{ steps.gocache.outputs.go }}-
+      - name: Seeds without -trimpath
+        shell: bash
+        env:
+          CGO_ENABLED: '1'
+          GOTOOLCHAIN: local
+          RACE: -race -gcflags=modernc.org/sqlite/lib=-race=false -gcflags=modernc.org/libc/...=-race=false
+        run: |
+          time go test $RACE -count=1 -v -run '^TestEditLoopCommandRetainsActualRowsAndSeededBreaches$' ./bench/check-budgets
+          time go test $RACE -count=1 -v -tags=gortex_edit_gate_seed,gortex_mcp_sharded,gortex_mcp_shard1 -run '^(TestEditGateACKSeedRunsInsideActualAdmittedWrite|TestEditGateClosedSeedUsesRealAdmissionAndPauseCounter)$' ./internal/mcp ./internal/graph/store_sqlite
